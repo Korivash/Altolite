@@ -599,7 +599,7 @@ local function createMinimapButton()
     local function updatePosition() local mx, my = Minimap:GetCenter(); local x, y = GetCursorPosition(); local scale = UIParent:GetEffectiveScale(); local dx, dy = x / scale - mx, y / scale - my; AltoLiteDB.settings.minimap.angle = math.deg(math.atan2(dy, dx)); position() end
     button:SetScript("OnDragStop", updatePosition)
     button:SetScript("OnClick", function(_, click) if click == "RightButton" then showOptions() else toggleWindow() end end)
-    button:SetScript("OnEnter", function() if GameTooltip then GameTooltip:SetOwner(button, "ANCHOR_LEFT"); GameTooltip:AddLine("AltoLite"); GameTooltip:AddLine("Left click: dashboard  Right click: settings", 1, 1, 1); GameTooltip:Show() end end); button:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+    button:SetScript("OnEnter", function() if GameTooltip then GameTooltip:SetOwner(button, "ANCHOR_LEFT"); GameTooltip:AddLine("AltoLite"); GameTooltip:AddLine("Left click: dashboard  Right click: settings", 1, 1, 1); GameTooltip:AddLine("Found a bug? BugSack > Send bugs to Korivash-Area52", 0.7, 0.7, 0.7); GameTooltip:Show() end end); button:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
     position(); if AltoLiteDB.settings.minimap.hide then button:Hide() end
     return button
 end
