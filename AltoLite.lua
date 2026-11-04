@@ -212,7 +212,7 @@ local function formatDate(value)
     return math.floor(diff / 86400) .. " days ago"
 end
 local function goldString(amount)
-    if GetCoinTextureString then return GetCoinTextureString(tonumber(amount) or 0) end
+    if C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString then return C_CurrencyInfo.GetCoinTextureString(tonumber(amount) or 0) end
     return tostring(math.floor((tonumber(amount) or 0) / 10000)) .. "g"
 end
 local function detailTooltip(character)

@@ -1,5 +1,5 @@
-## Interface: 120105
-## Version: 0.5.1
+## Interface: 120100, 120105
+## Version: 0.5.2
 ## Author: Korivash
 ## Title: AltoLite
 ## Notes: A fast account-wide alt dashboard.
