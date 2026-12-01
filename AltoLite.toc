@@ -1,9 +1,10 @@
-## Interface: 120100, 120105
-## Version: 0.5.2
+## Interface: 120100, 120107
+## Version: 0.5.9
 ## Author: Korivash
 ## Title: AltoLite
 ## Notes: A fast account-wide alt dashboard.
 ## IconTexture: Interface\AddOns\AltoLite\icon.png
 ## SavedVariables: AltoLiteDB
 ## Category-enUS: Interface
+Korivash.lua
 AltoLite.lua

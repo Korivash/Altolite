@@ -1,10 +1,13 @@
 local addonName, addon = ...
+addon.version = "0.5.8"
+_G.AltoLite = addon
 local eventFrame = CreateFrame("Frame")
 local defaults = { columns = { name = true, level = true, itemLevel = true, rating = true, keystone = true, vault = true, gold = true, seen = true }, currencies = {}, sortKey = "name", sortAscending = true, realmFilter = "All realms", width = 960, height = 480, scale = 1, lastTab = "Overview", minimap = { hide = false, angle = 220 }, display = { showRealm = true }, appearance = { accent = { 0.25, 0.72, 0.95, 1 }, background = { 0.035, 0.045, 0.06, 0.98 }, header = { 0.10, 0.15, 0.21, 1 }, stripe = { 0.14, 0.17, 0.21, 0.18 }, hover = { 0.25, 0.72, 0.95, 0.18 }, text = { 0.9, 0.92, 0.95, 1 }, borderColor = { 0.24, 0.30, 0.37, 1 }, border = 1, fontSize = 12, rowHeight = 24, classNames = true, summary = true, compact = false }, accent = { 0.25, 0.72, 0.95 }, weeklyQuestIDs = {} }
 local columnOrder = { "name", "level", "itemLevel", "rating", "keystone", "vault", "gold", "seen" }
 local columnLabels = { name = "Character", level = "Level", itemLevel = "Item level", rating = "M+", keystone = "Keystone", vault = "Vault", gold = "Gold", seen = "Last seen" }
 local columnWidths = { name = 190, level = 60, itemLevel = 88, rating = 58, keystone = 150, vault = 132, gold = 105, seen = 130 }
 local mainFrame, optionsFrame, minimapButton
+local showGuide, guidePending, freshInstall
 local checkWeeklyReset
 local refreshPending, refreshQueued, timePlayedRequested = false, false, false
 local playerEnteredWorld = false
@@ -13,6 +16,7 @@ local tabs = { "Overview", "Mythic+", "Great Vault", "Currencies", "Lockouts", "
 local professionIndexes = {}
 local weeklyCategories = { "raid", "dungeon", "world" }
 local timePlayedFilterInstalled = false
+local timePlayedPending = false
 local appearance
 local function safeCall(fn, ...)
     if type(fn) ~= "function" then return end
@@ -74,42 +78,57 @@ local function readKeystone()
     return mapID and tostring(mapID) or "None", tonumber(level)
 end
 local function readVault()
-    local result = { raid = { 0, 0 }, dungeon = { 0, 0 }, world = { 0, 0 } }
+    local result = { raid = { 0, 0, 0 }, dungeon = { 0, 0, 0 }, world = { 0, 0, 0 } }
     local activities = safeCall(C_WeeklyRewards and C_WeeklyRewards.GetActivities)
     if type(activities) ~= "table" then return result end
+    local types = Enum and Enum.WeeklyRewardChestThresholdType or {}
+    local raidType, dungeonType, worldType = types.Raid or 3, types.Activities or types.MythicPlus or 1, types.World or 6
     for _, activity in ipairs(activities) do
         local category = activity.type or activity.activityType
         local target
-        local types = Enum and Enum.WeeklyRewardChestThresholdType
-        if types then
-            if category == types.Raid then target = result.raid elseif category == types.MythicPlus then target = result.dungeon elseif category == types.World then target = result.world end
-        end
+        if category == raidType then target = result.raid elseif category == dungeonType then target = result.dungeon elseif category == worldType then target = result.world end
         local text = tostring(category or ""):lower()
         if not target then
             if text:find("raid", 1, true) then target = result.raid elseif text:find("dungeon", 1, true) or text:find("mythic", 1, true) then target = result.dungeon elseif text:find("world", 1, true) then target = result.world end
         end
-        if target then target[1] = math.max(target[1], tonumber(activity.progress) or 0); target[2] = math.max(target[2], tonumber(activity.threshold) or 0) end
+        if target then
+            local progress, threshold = tonumber(activity.progress) or 0, tonumber(activity.threshold) or 0
+            target[1] = math.max(target[1], progress); target[2] = math.max(target[2], threshold)
+            if threshold > 0 and progress >= threshold then target[3] = (target[3] or 0) + 1 end
+        end
     end
     return result
+end
+local function vaultSlots(pair)
+    if type(pair) ~= "table" then return 0 end
+    if pair[3] then return math.min(tonumber(pair[3]) or 0, 3) end
+    return math.min(tonumber(pair[1]) or 0, 3)
 end
 local function captureMythicMaps(snapshot)
     local mapIDs = safeCall(C_ChallengeMode and C_ChallengeMode.GetMapTable)
     if type(mapIDs) ~= "table" then return end
-    local runs = safeCall(C_MythicPlus and C_MythicPlus.GetRunHistory, true, true)
+    local runs = safeCall(C_MythicPlus and C_MythicPlus.GetRunHistory, false, true)
     local bestWeek, bestWeekLevel
     if type(runs) == "table" then
         for _, run in ipairs(runs) do
-            local level = tonumber(run.level or run.mythicLevel) or 0
-            if not bestWeekLevel or level > bestWeekLevel then bestWeekLevel, bestWeek = level, run end
+            if type(run) == "table" and run.thisWeek ~= false then
+                local level = tonumber(run.level or run.mythicLevel) or 0
+                if not bestWeekLevel or level > bestWeekLevel or (level == bestWeekLevel and run.completed and not bestWeek.completed) then bestWeekLevel, bestWeek = level, run end
+            end
         end
     end
-    snapshot.bestRunWeek = bestWeek and ((bestWeek.mapName or bestWeek.name or "Dungeon") .. " +" .. tostring(bestWeekLevel)) or nil
+    if bestWeek then
+        local runMapID = bestWeek.mapChallengeModeID or bestWeek.mapID
+        local runName = runMapID and safeCall(C_ChallengeMode and C_ChallengeMode.GetMapUIInfo, runMapID)
+        snapshot.bestRunWeek = tostring(runName or bestWeek.mapName or bestWeek.name or "Dungeon") .. " +" .. tostring(bestWeekLevel) .. (bestWeek.completed and "" or " (over time)")
+    else snapshot.bestRunWeek = nil end
     for _, mapID in ipairs(mapIDs) do
         local mapName = safeCall(C_ChallengeMode and C_ChallengeMode.GetMapUIInfo, mapID)
-        local best = safeCall(C_MythicPlus and C_MythicPlus.GetSeasonBestForMap, mapID)
+        local best, bestOvertime = safeCall(C_MythicPlus and C_MythicPlus.GetSeasonBestForMap, mapID)
+        if type(best) ~= "table" then best = bestOvertime end
         local bestLevel = type(best) == "table" and (best.bestLevel or best.level or best.bestRunLevel) or type(best) == "number" and best
-        local weekly = safeCall(C_MythicPlus and C_MythicPlus.GetWeeklyBestForMap, mapID)
-        local weeklyLevel = type(weekly) == "table" and (weekly.bestLevel or weekly.level or weekly.bestRunLevel) or type(weekly) == "number" and weekly
+        local weeklyDuration, weeklyLevelValue = safeCall(C_MythicPlus and C_MythicPlus.GetWeeklyBestForMap, mapID)
+        local weeklyLevel = type(weeklyDuration) == "table" and (weeklyDuration.bestLevel or weeklyDuration.level or weeklyDuration.bestRunLevel) or type(weeklyLevelValue) == "number" and weeklyLevelValue
         local map = snapshot.mythicMaps[mapID] or {}
         map.name, map.level, map.weekLevel = mapName or tostring(mapID), tonumber(bestLevel) or 0, tonumber(weeklyLevel) or 0
         snapshot.mythicMaps[mapID] = map
@@ -119,13 +138,21 @@ local function readLockouts()
     local rows = {}
     if not GetNumSavedInstances or not GetSavedInstanceInfo then return rows end
     for index = 1, tonumber(safeCall(GetNumSavedInstances)) or 0 do
-        local ok, name, _, reset, difficulty, locked, _, _, _, _, numEncounters, encounterProgress = pcall(GetSavedInstanceInfo, index)
-        if ok and locked and (tonumber(reset) or 0) > 0 then rows[#rows + 1] = { name = name or "Raid", reset = tonumber(reset) or 0, difficulty = difficulty, progress = tostring(encounterProgress or 0) .. "/" .. tostring(numEncounters or 0) } end
+        local ok, name, _, reset, difficulty, locked, _, _, _, _, difficultyName, numEncounters, encounterProgress = pcall(GetSavedInstanceInfo, index)
+        if ok and locked and (tonumber(reset) or 0) > 0 then rows[#rows + 1] = { name = name or "Raid", reset = tonumber(reset) or 0, difficulty = difficulty, difficultyName = difficultyName, progress = tostring(encounterProgress or 0) .. "/" .. tostring(numEncounters or 0) } end
     end
     return rows
 end
 local function captureCurrencies()
     local saved, chosen = {}, AltoLiteDB.settings.currencies or {}
+    if not next(chosen) then
+        local size = tonumber((safeCall(C_CurrencyInfo and C_CurrencyInfo.GetCurrencyListSize))) or 0
+        for index = 1, size do
+            local info = safeCall(C_CurrencyInfo and C_CurrencyInfo.GetCurrencyListInfo, index)
+            if type(info) == "table" and not info.isHeader and info.isShowInBackpack and info.currencyID and info.name then saved[tostring(info.currencyID)] = { name = info.name, quantity = tonumber(info.quantity) or 0, icon = info.iconFileID } end
+        end
+        return saved
+    end
     for currencyID, enabled in pairs(chosen) do
         if enabled then
             local info = safeCall(C_CurrencyInfo and C_CurrencyInfo.GetCurrencyInfo, tonumber(currencyID) or currencyID)
@@ -154,11 +181,17 @@ local function currentCharacter(saveDetails)
     snapshot.level, snapshot.itemLevel, snapshot.rating = tonumber(level) or 0, tonumber(itemLevel) or 0, tonumber(rating) or 0
     snapshot.gold, snapshot.keystone, snapshot.keystoneLevel = GetMoney and (tonumber(GetMoney()) or 0) or 0, key, keyLevel
     snapshot.vault = readVault()
-    if saveDetails then snapshot.lockouts, snapshot.currencies = readLockouts(), captureCurrencies() end
+    if saveDetails then
+        snapshot.lockouts = readLockouts()
+        local currencies = captureCurrencies()
+        if next(currencies) or next(AltoLiteDB.settings.currencies or {}) or not snapshot.currencies then snapshot.currencies = currencies end
+    end
     snapshot.lastSeen = now()
     snapshot.resetBoundary = getResetBoundary() or snapshot.resetBoundary
     snapshot.keyBoundary, snapshot.vaultBoundary, snapshot.lockoutBoundary = snapshot.resetBoundary, snapshot.resetBoundary, snapshot.resetBoundary
-    snapshot.stale = snapshot.stale or { key = false, vault = false, lockouts = false }
+    snapshot.stale = snapshot.stale or {}
+    snapshot.stale.key, snapshot.stale.vault = false, false
+    if saveDetails then snapshot.stale.lockouts = false end
     snapshot.equipment = snapshot.equipment or {}
     snapshot.professions = snapshot.professions or {}
     snapshot.mythicMaps = snapshot.mythicMaps or {}
@@ -192,7 +225,7 @@ local function resetCurrencyChoices()
     local size = safeCall(C_CurrencyInfo and C_CurrencyInfo.GetCurrencyListSize) or 0
     for index = 1, tonumber(size) or 0 do
         local info = safeCall(C_CurrencyInfo and C_CurrencyInfo.GetCurrencyListInfo, index)
-        if type(info) == "table" and info.currencyID and info.name then list[#list + 1] = { id = info.currencyID, name = info.name, icon = info.iconFileID } end
+        if type(info) == "table" and not info.isHeader and info.currencyID and info.name then list[#list + 1] = { id = info.currencyID, name = info.name, icon = info.iconFileID } end
     end
     for _, id in ipairs({ 1813, 2245, 2003, 2032, 1906 }) do
         local info = safeCall(C_CurrencyInfo and C_CurrencyInfo.GetCurrencyInfo, id)
@@ -235,9 +268,9 @@ local function detailTooltip(character)
     GameTooltip:AddLine("Played: " .. tostring(character.playedTotal or "Unknown"), 0.8, 0.8, 0.8)
     if character.restedXP then GameTooltip:AddLine("Rested XP: " .. tostring(character.restedXP), 0.6, 0.8, 1) end
     GameTooltip:AddLine("Great Vault", 1, 0.82, 0)
-    for _, key in ipairs({ "raid", "dungeon", "world" }) do local pair = (character.vault or {})[key] or { 0, 0 }; GameTooltip:AddDoubleLine(key, tostring(pair[1] or 0) .. "/" .. tostring(pair[2] or 0), 0.8, 0.8, 0.8, 1, 1, 1) end
+    for _, key in ipairs({ "raid", "dungeon", "world" }) do local pair = (character.vault or {})[key] or { 0, 0 }; GameTooltip:AddDoubleLine(key, tostring(vaultSlots(pair)) .. "/3 slots  (" .. tostring(pair[1] or 0) .. "/" .. tostring(pair[2] or 0) .. ")", 0.8, 0.8, 0.8, 1, 1, 1) end
     GameTooltip:AddLine("Raid lockouts", 1, 0.82, 0)
-    for _, lockout in ipairs(character.lockouts or {}) do GameTooltip:AddLine(tostring(lockout.name) .. " " .. tostring(lockout.progress), 0.8, 0.8, 0.8) end
+    for _, lockout in ipairs(character.lockouts or {}) do GameTooltip:AddLine(tostring(lockout.name) .. " " .. tostring(lockout.difficultyName or "") .. " " .. tostring(lockout.progress), 0.8, 0.8, 0.8) end
     GameTooltip:AddLine("Gold: " .. goldString(character.gold), 0.8, 0.8, 0.8)
     for _, currency in pairs(character.currencies or {}) do GameTooltip:AddDoubleLine(currency.name or "Currency", tostring(currency.quantity or 0), 0.8, 0.8, 0.8, 1, 1, 1) end
     GameTooltip:AddLine("Last seen: " .. formatDate(character.lastSeen), 0.65, 0.65, 0.65)
@@ -423,7 +456,7 @@ local function createMainFrame()
         if activeTab == "Overview" then for _, key in ipairs(columnOrder) do if AltoLiteDB.settings.columns[key] then columns[#columns + 1] = { key, columnLabels[key], columnWidths[key] } end end
         elseif activeTab == "Mythic+" then columns = { { "name", "Character", 200 }, { "rating", "Score", 85 }, { "keystone", "Keystone", 190 }, { "bestRun", "Best run this week", 190 } }
         elseif activeTab == "Great Vault" then columns = { { "name", "Character", 200 }, { "raid", "Raid", 150 }, { "dungeon", "Dungeons", 170 }, { "world", "World", 150 } }
-        elseif activeTab == "Currencies" then columns = { { "name", "Character", 200 } }; local seen = {}; for _, entry in ipairs(chars) do for id, c in pairs(entry.data.currencies or {}) do if not seen[id] then seen[id] = true; columns[#columns + 1] = { "currency:" .. id, (c.icon and "|T" .. c.icon .. ":14|t " or "") .. (c.name or id), 120 } end end end
+        elseif activeTab == "Currencies" then columns = { { "name", "Character", 200 }, { "gold", "Gold", 130 } }; local seen = {}; for _, entry in ipairs(chars) do for id, c in pairs(entry.data.currencies or {}) do if not seen[id] then seen[id] = true; columns[#columns + 1] = { "currency:" .. id, (c.icon and "|T" .. c.icon .. ":14|t " or "") .. (c.name or id), 120 } end end end
         elseif activeTab == "Weekly" then columns = { { "name", "Character", 200 }, { "weekly", "Vault and weekly quests", 500 } }
         else columns = { { "name", "Character", 200 }, { "lockouts", "Raid lockouts", 400 } } end
         local contentWidth = self.content:GetWidth()
@@ -468,17 +501,17 @@ local function createMainFrame()
                 elseif key == "level" then value = tostring(entry.data.level or 0)
                 elseif key == "itemLevel" then local il = tonumber(entry.data.itemLevel) or 0; local c = il >= bestIlvl and "|cffffa64d" or il >= bestIlvl * .95 and "|cffa56bff" or il >= bestIlvl * .85 and "|cff4c9fff" or il >= bestIlvl * .7 and "|cff56d277" or "|cffaaaaaa"; value = c .. string.format("%.1f", il) .. "|r"
                 elseif key == "rating" then value = tostring(entry.data.rating or 0); local color = safeCall(C_ChallengeMode and C_ChallengeMode.GetDungeonScoreRarityColor, tonumber(entry.data.rating) or 0); if color and color.GenerateHexColor then value = "|c" .. color:GenerateHexColor() .. value .. "|r" end
-                elseif key == "keystone" then value = entry.data.stale and entry.data.stale.key and "Reset since reset" or entry.data.keystone or "None"
+                elseif key == "keystone" then value = entry.data.stale and entry.data.stale.key and "Reset since last login" or entry.data.keystone or "None"
                 elseif key == "gold" then value = goldString(entry.data.gold)
                 elseif key == "seen" then value = formatDate(entry.data.lastSeen)
                 elseif key == "vault" then local v = entry.data.vault or {}; local d = v.dungeon or { 0, 0 }; value = "D " .. tostring(d[1] or 0) .. "/" .. tostring(d[2] or 0)
                 elseif key == "bestRun" then value = entry.data.bestRunWeek or "—"
                 elseif key == "weekly" then local parts = {}; for _, category in ipairs({ "raid", "dungeon", "world" }) do local p = (entry.data.vault or {})[category] or { 0, 0 }; parts[#parts + 1] = category .. " " .. tostring(p[1] or 0) .. "/" .. tostring(p[2] or 0) end; parts[#parts + 1] = "Key " .. tostring(entry.data.bestRunWeek or "unknown"); for _, questID in ipairs(AltoLiteDB.settings.weeklyQuestIDs or {}) do local done = entry.data.weekly and entry.data.weekly.quests and entry.data.weekly.quests[questID]; parts[#parts + 1] = tostring(questID) .. (done and " done" or " todo") end; value = table.concat(parts, "  ·  ")
-                elseif key == "raid" or key == "dungeon" or key == "world" then local pair = (entry.data.vault or {})[key] or { 0, 0 }; value = tostring(math.min(pair[1] or 0, 3)) .. "/3"
-                elseif key == "lockouts" then local parts = {}; if entry.data.stale and entry.data.stale.lockouts then parts[1] = "Reset since last login" else for _, l in ipairs(entry.data.lockouts or {}) do parts[#parts + 1] = tostring(l.name) .. " H " .. tostring(l.progress) end end; value = #parts > 0 and table.concat(parts, "  ·  ") or "No active lockouts"
+                elseif key == "raid" or key == "dungeon" or key == "world" then local pair = (entry.data.vault or {})[key]; value = (entry.data.stale and entry.data.stale.vault) and "Reset since last login" or tostring(vaultSlots(pair)) .. "/3"
+                elseif key == "lockouts" then local parts = {}; if entry.data.stale and entry.data.stale.lockouts then parts[1] = "Reset since last login" else for _, l in ipairs(entry.data.lockouts or {}) do parts[#parts + 1] = tostring(l.name) .. " " .. tostring(l.difficultyName or "") .. " " .. tostring(l.progress) end end; value = #parts > 0 and table.concat(parts, "  ·  ") or "No active lockouts"
                 elseif key:find("currency:", 1, true) == 1 then local c = (entry.data.currencies or {})[key:sub(10)]; value = c and tostring(c.quantity or 0) or "—" end
                 local cell = cellText(row, cellIndex); cell:ClearAllPoints(); cell:SetPoint("LEFT", row, "LEFT", (col[4] or 0) + 7, 0); cell:SetWidth(col[3] - 8); cell:SetWordWrap(false); widgetCall(cell, "SetMaxLines", 1); widgetCall(cell, "SetFont", "Fonts\\FRIZQT__.TTF", ap.fontSize, ""); widgetCall(cell, "SetJustifyH", key == "name" and "LEFT" or "RIGHT"); cell:SetText(value); cell:Show()
-                local stringWidth = cell:GetStringWidth()
+                local stringWidth = cell:GetStringWidth(); stringWidth = tonumber(stringWidth) or 0
                 local tip = row.tooltipCells[cellIndex]
                 if not tip then
                     tip = CreateFrame("Button", nil, row); row.tooltipCells[cellIndex] = tip
@@ -562,24 +595,33 @@ local function createOptions()
     local function ordinaryCheck(value, x, y, checked, callback) local box = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate"); box:SetPoint("TOPLEFT", x, y); local t = box.Text or box.text; if t then t:SetText(value) end; box:SetChecked(checked); box:SetScript("OnClick", function(self) callback(self:GetChecked()) end) end
     ordinaryCheck("Show realm beside character", 16, -542, AltoLiteDB.settings.display.showRealm, function(v) AltoLiteDB.settings.display.showRealm = v; queueRefresh() end)
     ordinaryCheck("Hide minimap button", 250, -542, AltoLiteDB.settings.minimap.hide, function(v) AltoLiteDB.settings.minimap.hide = v; if minimapButton then minimapButton:SetShown(not v) end end)
-    label("Tracked currencies", 20, -585, "GameFontNormal")
+    label("Tracked currencies (none: backpack ones)", 20, -585, "GameFontNormal")
     local y = -607
     for _, currency in ipairs(resetCurrencyChoices()) do local id = tostring(currency.id); ordinaryCheck(currency.name, 16, y, AltoLiteDB.settings.currencies[id] == true, function(v) AltoLiteDB.settings.currencies[id] = v and true or nil; currentCharacter(); queueRefresh() end); y = y - 25 end
     label("Columns", 360, -585, "GameFontNormal")
     local cy = -607
     for _, key in ipairs(columnOrder) do ordinaryCheck(columnLabels[key], 352, cy, AltoLiteDB.settings.columns[key] ~= false, function(v) AltoLiteDB.settings.columns[key] = v; queueRefresh() end); cy = cy - 25 end
     button("Reset window position", 650, -80, 180, function() AltoLiteDB.settings.point = nil; if mainFrame then mainFrame:ClearAllPoints(); mainFrame:SetPoint("CENTER") end end)
+    button("Setup guide", 650, -110, 180, function() if showGuide then showGuide() end end)
     if Settings and Settings.RegisterCanvasLayoutCategory then local category = Settings.RegisterCanvasLayoutCategory(panel, "AltoLite"); if Settings.RegisterAddOnCategory then Settings.RegisterAddOnCategory(category) end; panel.category = category elseif InterfaceOptions_AddCategory then InterfaceOptions_AddCategory(panel) end
+    button("More from Korivash", 650, -140, 180, function() addon:OpenKorivash() end)
+    panel.showKorivash = addon:MountKorivash(panel)
     return panel
 end
 local function showOptions()
     local panel = createOptions(); if not panel then return end
     if Settings and Settings.OpenToCategory and panel.category then Settings.OpenToCategory(panel.category:GetID()) elseif InterfaceOptionsFrame_OpenToCategory then InterfaceOptionsFrame_OpenToCategory(panel); InterfaceOptionsFrame_OpenToCategory(panel) end
 end
+addon.Toggle = toggleWindow
+function addon:OpenKorivash()
+    showOptions()
+    if optionsFrame then optionsFrame.showKorivash() end
+end
 local function requestPlayedTime()
     if timePlayedRequested or type(RequestTimePlayed) ~= "function" then return end
     if not timePlayedFilterInstalled and type(ChatFrame_AddMessageEventFilter) == "function" then
         ChatFrame_AddMessageEventFilter("CHAT_MSG_SYSTEM", function(_, _, message)
+            if not timePlayedPending then return false end
             local lower = type(message) == "string" and message:lower() or ""
             if lower:find("time played", 1, true) or lower:find("played for", 1, true) then return true end
             return false
@@ -587,6 +629,8 @@ local function requestPlayedTime()
         timePlayedFilterInstalled = true
     end
     timePlayedRequested = true
+    timePlayedPending = true
+    if C_Timer and C_Timer.After then C_Timer.After(5, function() timePlayedPending = false end) end
     safeCall(RequestTimePlayed)
 end
 local function toggleWindow() local frame = createMainFrame(); if frame:IsShown() then frame:Hide() else requestPlayedTime(); checkWeeklyReset(); frame:Show() end end
@@ -597,9 +641,10 @@ local function createMinimapButton()
     local icon = button:CreateTexture(nil, "ARTWORK"); icon:SetTexture("Interface\\AddOns\\AltoLite\\icon.png"); icon:SetSize(20, 20); icon:SetPoint("CENTER", 0, 1)
     local function position() local angle = math.rad(AltoLiteDB.settings.minimap.angle or 220); button:ClearAllPoints(); button:SetPoint("CENTER", Minimap, "CENTER", math.cos(angle) * 80, math.sin(angle) * 80) end
     local function updatePosition() local mx, my = Minimap:GetCenter(); local x, y = GetCursorPosition(); local scale = UIParent:GetEffectiveScale(); local dx, dy = x / scale - mx, y / scale - my; AltoLiteDB.settings.minimap.angle = math.deg(math.atan2(dy, dx)); position() end
-    button:SetScript("OnDragStop", updatePosition)
-    button:SetScript("OnClick", function(_, click) if click == "RightButton" then showOptions() else toggleWindow() end end)
-    button:SetScript("OnEnter", function() if GameTooltip then GameTooltip:SetOwner(button, "ANCHOR_LEFT"); GameTooltip:AddLine("AltoLite"); GameTooltip:AddLine("Left click: dashboard  Right click: settings", 1, 1, 1); GameTooltip:AddLine("Found a bug? BugSack > Send bugs to Korivash-Area52", 0.7, 0.7, 0.7); GameTooltip:Show() end end); button:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+    button:SetScript("OnDragStart", function(self) self:SetScript("OnUpdate", updatePosition) end)
+    button:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil); updatePosition() end)
+    button:SetScript("OnClick", function(_, click) if click == "RightButton" then addon:ShowKorivashMenu(minimapButton, "Settings", showOptions) else toggleWindow() end end)
+    button:SetScript("OnEnter", function() if GameTooltip then GameTooltip:SetOwner(button, "ANCHOR_LEFT"); GameTooltip:AddLine("AltoLite"); GameTooltip:AddLine("Left click: dashboard  Right click: settings", 1, 1, 1); GameTooltip:AddLine("/alto setup opens the setup guide", 1, 1, 1); GameTooltip:AddLine("Found a bug? BugSack > Send bugs to Korivash-Area52", 0.7, 0.7, 0.7); GameTooltip:Show() end end); button:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
     position(); if AltoLiteDB.settings.minimap.hide then button:Hide() end
     return button
 end
@@ -670,23 +715,203 @@ local function initialize()
     AltoLiteDB.settings.lastTab = AltoLiteDB.settings.lastTab or "Overview"
     AltoLiteDB.version = 4
 end
+local guideFrame
+local guidePages = {
+    { chip = "About", title = "What it does" },
+    { chip = "Moving", title = "The window and the minimap button" },
+    { chip = "Tabs", title = "The six tabs" },
+    { chip = "Alts", title = "Log in once on each alt" },
+    { chip = "Done", title = "You're set" },
+}
+local guideTabNotes = {
+    { "Overview", "One row per character: level, item level, M+ score, keystone, vault, gold, last seen. Click a column header to sort." },
+    { "Mythic+", "Score, the keystone each alt is holding, and the best run this week." },
+    { "Great Vault", "Unlocked vault slots for raid, dungeons and world, per character." },
+    { "Currencies", "The currencies you tick in settings, side by side for every alt." },
+    { "Lockouts", "Raid lockouts this week and how far each one got." },
+    { "Weekly", "Vault progress and the weekly quests you track, in one line per alt." },
+}
+local function guidePrint(message) if DEFAULT_CHAT_FRAME then DEFAULT_CHAT_FRAME:AddMessage("|cff40b8f2AltoLite:|r " .. tostring(message)) end end
+local function guideGlow(parent)
+    local glow = CreateFrame("Frame", nil, parent, "BackdropTemplate"); glow:SetFrameStrata("TOOLTIP"); glow:EnableMouse(false); glow:Hide()
+    glow:SetBackdrop({ edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 2 })
+    local pulse = 0
+    glow:SetScript("OnUpdate", function(self, elapsed) pulse = (pulse + (tonumber(elapsed) or 0)) % 1.6; local a = appearance().accent; self:SetBackdropBorderColor(a[1], a[2], a[3], 0.45 + 0.5 * math.abs(math.sin(pulse * math.pi / 1.6))) end)
+    return glow
+end
+local function guideButton(parent, caption, width)
+    local button = CreateFrame("Button", nil, parent, "BackdropTemplate"); button:SetSize(width, 26); backdrop(button, { 0.07, 0.09, 0.12, 1 }, { 0.20, 0.25, 0.31, 1 })
+    button.label = text(button); button.label:SetPoint("TOPLEFT"); button.label:SetPoint("BOTTOMRIGHT"); widgetCall(button.label, "SetJustifyH", "CENTER"); button.label:SetText(caption)
+    button:SetScript("OnEnter", function(self) if not self.selected then local a = appearance().accent; backdrop(self, { a[1] * .16, a[2] * .16, a[3] * .16, 1 }, a) end end)
+    button:SetScript("OnLeave", function(self) if not self.selected then backdrop(self, { 0.07, 0.09, 0.12, 1 }, { 0.20, 0.25, 0.31, 1 }) end end)
+    function button:SetSelected(selected)
+        self.selected = selected and true or false
+        local a = appearance().accent
+        if selected then backdrop(self, { a[1] * 0.28, a[2] * 0.28, a[3] * 0.28, 1 }, a); self.label:SetText("|cff9de1ff" .. caption .. "|r") else backdrop(self, { 0.07, 0.09, 0.12, 1 }, { 0.20, 0.25, 0.31, 1 }); self.label:SetText(caption) end
+    end
+    return button
+end
+local function guideCheck(parent, caption, getter, setter)
+    local box = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate"); box:SetSize(26, 26); local caption_ = box.Text or box.text; if caption_ then caption_:SetText(caption) end
+    box.Sync = function(self) self:SetChecked(getter() and true or false) end
+    box:SetScript("OnClick", function(self) setter(self:GetChecked() and true or false) end)
+    return box
+end
+local function setGuideHighlights(shown)
+    if not guideFrame then return end
+    if shown and mainFrame then guideFrame.windowGlow:ClearAllPoints(); guideFrame.windowGlow:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", -3, 3); guideFrame.windowGlow:SetPoint("BOTTOMRIGHT", mainFrame, "BOTTOMRIGHT", 3, -3); guideFrame.windowGlow:Show() else guideFrame.windowGlow:Hide() end
+    if shown and minimapButton and minimapButton:IsShown() then guideFrame.minimapGlow:ClearAllPoints(); guideFrame.minimapGlow:SetPoint("TOPLEFT", minimapButton, "TOPLEFT", -2, 2); guideFrame.minimapGlow:SetPoint("BOTTOMRIGHT", minimapButton, "BOTTOMRIGHT", 2, -2); guideFrame.minimapGlow:Show() else guideFrame.minimapGlow:Hide() end
+end
+local function placeDashboardBesideGuide()
+    if not mainFrame or AltoLiteDB.settings.point then return end
+    mainFrame:ClearAllPoints(); mainFrame:SetPoint("LEFT", UIParent, "LEFT", 580, 0); guideFrame.dashboardMoved = true
+end
+local function closeGuide(finished)
+    if not guideFrame then return end
+    AltoLiteDB.settings.setupSeen = true
+    setGuideHighlights(false)
+    guideFrame.closing = true; guideFrame:Hide(); guideFrame.closing = nil
+    if guideFrame.dashboardMoved and mainFrame and not AltoLiteDB.settings.point then mainFrame:ClearAllPoints(); mainFrame:SetPoint("CENTER") end
+    guideFrame.dashboardMoved = nil
+    if mainFrame and mainFrame:IsShown() and not guideFrame.dashboardWasShown then mainFrame:Hide() end
+    if finished then guidePrint("Setup done. Type /alto setup or use the Setup guide button in settings to see the guide again.") end
+end
+local function createGuide()
+    if guideFrame or not CreateFrame then return guideFrame end
+    local frame = CreateFrame("Frame", "AltoLiteGuide", UIParent, "BackdropTemplate"); guideFrame = frame
+    frame:SetSize(520, 410); frame:SetPoint("LEFT", UIParent, "LEFT", 40, 0); frame:SetFrameStrata("DIALOG"); widgetCall(frame, "SetToplevel", true); widgetCall(frame, "SetClampedToScreen", true); frame:SetMovable(true); frame:EnableMouse(true); frame:RegisterForDrag("LeftButton")
+    frame:SetScript("OnDragStart", frame.StartMoving); frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
+    glassBackdrop(frame, appearance().background, appearance().accent)
+    local header = CreateFrame("Frame", nil, frame, "BackdropTemplate"); frame.header = header; header:SetPoint("TOPLEFT", 1, -1); header:SetPoint("TOPRIGHT", -1, -1); header:SetHeight(38); backdrop(header, appearance().header, appearance().header)
+    local icon = header:CreateTexture(nil, "ARTWORK"); icon:SetSize(25, 25); icon:SetPoint("LEFT", 12, 0); icon:SetTexture("Interface\\AddOns\\AltoLite\\icon.png")
+    local title = text(header); title:SetPoint("LEFT", icon, "RIGHT", 10, 0); title:SetText("ALTOLITE SETUP"); widgetCall(title, "SetFont", "Fonts\\FRIZQT__.TTF", 15, "OUTLINE"); title:SetTextColor(0.93, 0.96, 1)
+    local close = CreateFrame("Button", nil, header, "BackdropTemplate"); close:SetSize(24, 24); close:SetPoint("RIGHT", -7, 0); backdrop(close, { 0.10, 0.15, 0.21, 1 }, { 0.24, 0.30, 0.37, 1 }); close.label = text(close); close.label:SetPoint("TOPLEFT"); close.label:SetPoint("BOTTOMRIGHT"); widgetCall(close.label, "SetJustifyH", "CENTER"); close.label:SetText("X"); close:SetScript("OnEnter", function(self) backdrop(self, { 0.35, 0.12, 0.14, 1 }, { 0.65, 0.25, 0.28, 1 }) end); close:SetScript("OnLeave", function(self) backdrop(self, { 0.10, 0.15, 0.21, 1 }, { 0.24, 0.30, 0.37, 1 }) end); close:SetScript("OnClick", function() closeGuide(false) end)
+    frame.chips = {}
+    for i, page in ipairs(guidePages) do local chip = guideButton(frame, i .. "  " .. page.chip, 94); chip:SetPoint("TOPLEFT", 14 + (i - 1) * 98, -48); chip:SetScript("OnClick", function() frame:SetPage(i) end); frame.chips[i] = chip end
+    local heading = text(frame, "GameFontNormalLarge"); heading:SetPoint("TOPLEFT", 16, -86); heading:SetPoint("RIGHT", -16, 0); widgetCall(heading, "SetJustifyH", "LEFT"); frame.heading = heading
+    local function body(parent, value, anchor, offset, font)
+        local fs = text(parent, font or "GameFontHighlight"); fs:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, offset); fs:SetPoint("RIGHT", parent, "RIGHT", 0, 0); widgetCall(fs, "SetJustifyH", "LEFT"); widgetCall(fs, "SetWordWrap", true); widgetCall(fs, "SetSpacing", 3); fs:SetText(value); return fs
+    end
+    frame.pages = {}
+    for i = 1, #guidePages do local page = CreateFrame("Frame", nil, frame); page:SetPoint("TOPLEFT", heading, "BOTTOMLEFT", 0, -10); page:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -16, 44); page:Hide(); frame.pages[i] = page end
+    local p1 = frame.pages[1]
+    local p1top = text(p1); p1top:SetPoint("TOPLEFT"); p1top:SetSize(1, 1)
+    local p1body = body(p1, "AltoLite is an account-wide alt dashboard: one row per character with level, item level, Mythic+ score, the keystone in their bags, Great Vault progress, gold and when you last played them. It fills itself in while you play, so you can see at a glance which alt still needs its key, its vault or its weekly.", p1top, 0)
+    body(p1, "The dashboard is open next to this guide with your characters so far. Hover a row for the full detail tooltip. Open it any time with /alto, the minimap button or the addon compartment next to the minimap.", p1body, -14, "GameFontHighlightSmall"):SetTextColor(0.62, 0.76, 0.88)
+    local p2 = frame.pages[2]
+    local p2top = text(p2); p2top:SetPoint("TOPLEFT"); p2top:SetSize(1, 1)
+    local p2body = body(p2, "The dashboard and the minimap button are highlighted now.\n\nDrag the dashboard by its header bar; drag the small grip in its bottom-right corner to resize it. Both are remembered.\n\nDrag the minimap button around the edge of the minimap. Left-click opens the dashboard, right-click opens the menu. Settings also has Hide minimap button if you only want the addon compartment.", p2top, 0)
+    local resetPosition = guideButton(p2, "Reset window position", 180); resetPosition:SetPoint("TOPLEFT", p2body, "BOTTOMLEFT", 0, -14)
+    resetPosition:SetScript("OnClick", function() AltoLiteDB.settings.point = nil; frame.dashboardMoved = nil; placeDashboardBesideGuide(); guidePrint("Window position reset.") end)
+    local resetSize = guideButton(p2, "Reset window size", 160); resetSize:SetPoint("LEFT", resetPosition, "RIGHT", 8, 0)
+    resetSize:SetScript("OnClick", function() AltoLiteDB.settings.width, AltoLiteDB.settings.height = defaults.width, defaults.height; if mainFrame then mainFrame:SetSize(defaults.width, defaults.height); if mainFrame.Refresh then mainFrame:Refresh() end end end)
+    local p3 = frame.pages[3]
+    local p3top = text(p3); p3top:SetPoint("TOPLEFT"); p3top:SetSize(1, 1)
+    local p3intro = body(p3, "Click a tab here and the dashboard switches to it.", p3top, 0, "GameFontHighlightSmall"); p3intro:SetTextColor(0.62, 0.76, 0.88)
+    frame.tabRows = {}
+    local anchor = p3intro
+    for i, note in ipairs(guideTabNotes) do
+        local row = CreateFrame("Button", nil, p3, "BackdropTemplate"); row:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, i == 1 and -8 or -3); row:SetPoint("RIGHT", p3, "RIGHT", 0, 0); row:SetHeight(34)
+        row.name = text(row, "GameFontNormal"); row.name:SetPoint("TOPLEFT", 8, -4); row.name:SetText(note[1])
+        row.desc = text(row, "GameFontHighlightSmall"); row.desc:SetPoint("TOPLEFT", 8, -18); row.desc:SetPoint("RIGHT", row, "RIGHT", -8, 0); widgetCall(row.desc, "SetJustifyH", "LEFT"); widgetCall(row.desc, "SetWordWrap", false); row.desc:SetText(note[2]); row.desc:SetTextColor(0.75, 0.80, 0.86)
+        row.Sync = function(self) local active = activeTab == note[1]; local a = appearance().accent; backdrop(self, active and { a[1] * 0.28, a[2] * 0.28, a[3] * 0.28, 1 } or { 0.055, 0.07, 0.095, 0.9 }, active and a or { 0.14, 0.19, 0.25, 1 }) end
+        row:SetScript("OnClick", function(self) activeTab = note[1]; AltoLiteDB.settings.lastTab = note[1]; if mainFrame and mainFrame.Refresh then mainFrame:Refresh(true) end; for _, other in ipairs(frame.tabRows) do other:Sync() end end)
+        row:SetScript("OnEnter", function(self) if activeTab ~= note[1] then local a = appearance().accent; backdrop(self, { a[1] * .16, a[2] * .16, a[3] * .16, 1 }, a) end end)
+        row:SetScript("OnLeave", function(self) self:Sync() end)
+        frame.tabRows[i] = row; anchor = row
+    end
+    local p4 = frame.pages[4]
+    local p4top = text(p4); p4top:SetPoint("TOPLEFT"); p4top:SetSize(1, 1)
+    local p4body = body(p4, "AltoLite only knows the characters it has seen. After installing, log in once on each alt: its row appears right away and updates every time you play it. Gold, item level, keystone and vault refresh as they change. Data from a past week is marked Reset since last login until you log in on that alt again.\n\nThe Currencies tab shows each alt's gold and the currencies you show on your backpack. To pick different ones, tick them under Tracked currencies in settings.", p4top, 0)
+    frame.checks = {}
+    local realmCheck = guideCheck(p4, "Show realm beside character names", function() return AltoLiteDB.settings.display.showRealm end, function(v) AltoLiteDB.settings.display.showRealm = v; queueRefresh() end); realmCheck:SetPoint("TOPLEFT", p4body, "BOTTOMLEFT", -4, -10); frame.checks[1] = realmCheck
+    local classCheck = guideCheck(p4, "Class-colored names", function() return appearance().classNames end, function(v) appearance().classNames = v; applyAppearance() end); classCheck:SetPoint("TOPLEFT", realmCheck, "BOTTOMLEFT", 0, -2); frame.checks[2] = classCheck
+    local compactCheck = guideCheck(p4, "Compact rows", function() return appearance().compact end, function(v) appearance().compact = v; applyAppearance() end); compactCheck:SetPoint("TOPLEFT", classCheck, "BOTTOMLEFT", 0, -2); frame.checks[3] = compactCheck
+    local openSettings = guideButton(p4, "Open settings for currencies", 220); openSettings:SetPoint("TOPLEFT", compactCheck, "BOTTOMLEFT", 4, -8); openSettings:SetScript("OnClick", function() showOptions() end)
+    local p5 = frame.pages[5]
+    local p5top = text(p5); p5top:SetPoint("TOPLEFT"); p5top:SetSize(1, 1)
+    body(p5, "You're set. AltoLite keeps collecting on its own; just visit your alts.\n\nTo open this guide again or change anything:\n  • Type /alto for the dashboard, /alto options for settings, /alto setup for this guide\n  • Right-click the minimap button for settings, which has a Setup guide button\n  • The addon compartment next to the minimap also opens the dashboard", p5top, 0)
+    local skip = guideButton(frame, "Skip", 70); skip:SetPoint("BOTTOMLEFT", 14, 10); skip:SetScript("OnClick", function() closeGuide(false) end)
+    local step = text(frame, "GameFontHighlightSmall"); step:SetPoint("LEFT", skip, "RIGHT", 10, 0); step:SetTextColor(0.62, 0.76, 0.88); frame.step = step
+    local nextButton = guideButton(frame, "Next", 96); nextButton:SetPoint("BOTTOMRIGHT", -14, 10); nextButton:SetScript("OnClick", function() if frame.page == #guidePages then closeGuide(true) else frame:SetPage(frame.page + 1) end end); frame.nextButton = nextButton
+    local back = guideButton(frame, "Back", 96); back:SetPoint("RIGHT", nextButton, "LEFT", -6, 0); back:SetScript("OnClick", function() frame:SetPage(frame.page - 1) end); frame.backButton = back
+    frame.windowGlow = guideGlow(UIParent); frame.minimapGlow = guideGlow(UIParent)
+    function frame:SetPage(index)
+        index = math.max(1, math.min(#guidePages, index)); self.page = index
+        for i = 1, #guidePages do self.pages[i]:SetShown(i == index); self.chips[i]:SetSelected(i == index) end
+        self.heading:SetText(guidePages[index].title); self.step:SetText(string.format("Step %d of %d", index, #guidePages))
+        self.backButton:SetShown(index > 1); self.nextButton.label:SetText(index == #guidePages and "Done" or "Next")
+        setGuideHighlights(index == 2)
+        if index == 3 then for _, row in ipairs(self.tabRows) do row:Sync() end end
+        if index == 4 then for _, box in ipairs(self.checks) do box:Sync() end end
+    end
+    frame:SetScript("OnHide", function(self) if not self.closing then closeGuide(false) end end)
+    frame:Hide()
+    frame:EnableKeyboard(true)
+    frame:SetPropagateKeyboardInput(true)
+    frame:SetScript("OnKeyDown", function(self, key)
+        if key ~= "ESCAPE" or (InCombatLockdown and InCombatLockdown()) then return end
+        self:SetPropagateKeyboardInput(false)
+        if C_Timer and C_Timer.After then C_Timer.After(0, function() if not (InCombatLockdown and InCombatLockdown()) then self:SetPropagateKeyboardInput(true) end end) end
+        closeGuide(false)
+    end)
+    frame:SetScript("OnShow", function(self) if not (InCombatLockdown and InCombatLockdown()) then self:SetPropagateKeyboardInput(true) end end)
+    return frame
+end
+showGuide = function()
+    if InCombatLockdown and InCombatLockdown() then guidePending = true; guidePrint("The setup guide opens after combat."); return end
+    local frame = createGuide(); if not frame then return end
+    if frame:IsShown() then frame:Raise(); return end
+    local dashboard = createMainFrame()
+    frame.dashboardWasShown = dashboard and dashboard:IsShown() or false
+    frame.dashboardMoved = nil
+    placeDashboardBesideGuide()
+    if dashboard and not dashboard:IsShown() then requestPlayedTime(); checkWeeklyReset(); dashboard:Show() end
+    frame:ClearAllPoints(); frame:SetPoint("LEFT", UIParent, "LEFT", 40, 0)
+    frame.closing = nil
+    frame:SetPage(1); frame:Show()
+end
+local function autoOpenGuide()
+    if not AltoLiteDB or AltoLiteDB.settings.setupSeen then return end
+    if InCombatLockdown and InCombatLockdown() then guidePending = true; return end
+    showGuide()
+end
+local function offerGuideAtLogin()
+    if not AltoLiteDB or AltoLiteDB.settings.setupSeen then return end
+    local settings = AltoLiteDB.settings
+    local offer = false
+    if freshInstall then settings.setupOffers = 1; offer = true
+    elseif type(settings.setupOffers) == "number" then
+        settings.setupOffers = settings.setupOffers + 1
+        if settings.setupOffers <= 3 then offer = true else settings.setupSeen = true end
+    else settings.setupSeen = true; guidePrint("new setup guide, type /alto setup.") end
+    if offer then if C_Timer and C_Timer.After then C_Timer.After(3, autoOpenGuide) else autoOpenGuide() end end
+end
+addon.offerGuideAtLogin = offerGuideAtLogin
 SLASH_ALTOLITE1 = "/alto"
-SlashCmdList = SlashCmdList or {}
-SlashCmdList.ALTOLITE = function(message) message = tostring(message or ""):lower(); if message == "options" or message == "settings" then showOptions() else toggleWindow() end end
+SlashCmdList.ALTOLITE = function(message) message = tostring(message or ""):lower(); if message == "options" or message == "settings" then showOptions() elseif message == "setup" or message == "guide" or message == "tutorial" then showGuide() else toggleWindow() end end
 AddonCompartmentFunc = toggleWindow
 AddonCompartmentFuncOnEnter = function() if GameTooltip then GameTooltip:SetOwner(UIParent, "ANCHOR_CURSOR"); GameTooltip:AddLine("AltoLite"); GameTooltip:AddLine("Open the alt dashboard", 1, 1, 1); GameTooltip:Show() end end
 AddonCompartmentFuncOnLeave = function() if GameTooltip then GameTooltip:Hide() end end
 eventFrame:RegisterEvent("PLAYER_LOGIN"); eventFrame:RegisterEvent("PLAYER_LOGOUT"); eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD"); eventFrame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED"); eventFrame:RegisterEvent("PLAYER_MONEY"); eventFrame:RegisterEvent("CURRENCY_DISPLAY_UPDATE"); eventFrame:RegisterEvent("CHALLENGE_MODE_COMPLETED"); eventFrame:RegisterEvent("WEEKLY_REWARDS_UPDATE"); eventFrame:RegisterEvent("UPDATE_INSTANCE_INFO"); eventFrame:RegisterEvent("PLAYER_LEVEL_UP"); eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED"); eventFrame:RegisterEvent("TIME_PLAYED_MSG")
 eventFrame:SetScript("OnEvent", function(_, event, total, level)
-    if event == "PLAYER_LOGIN" then initialize()
-    elseif event == "PLAYER_ENTERING_WORLD" then playerEnteredWorld = true; if AltoLiteDB then currentCharacter(true); checkWeeklyReset(); queueRefresh() end
-    elseif event == "PLAYER_REGEN_ENABLED" then if refreshPending then refreshPending = false; applyAppearance(); queueRefresh() end
+    if event == "PLAYER_LOGIN" then freshInstall = AltoLiteDB == nil; initialize(); createOptions(); createMinimapButton()
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        local firstEntry = not playerEnteredWorld
+        playerEnteredWorld = true; if AltoLiteDB then currentCharacter(true); checkWeeklyReset(); queueRefresh() end
+        if firstEntry then offerGuideAtLogin() end
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        if refreshPending then refreshPending = false; applyAppearance(); queueRefresh() end
+        if guidePending then guidePending = false; showGuide() end
     elseif event == "TIME_PLAYED_MSG" and AltoLiteDB and AltoLiteDB.characters then
+        timePlayedPending = false
         local name, realm; if UnitFullName then name, realm = UnitFullName("player") elseif UnitName then name = UnitName("player") end; realm = realm or (GetRealmName and GetRealmName()); local char = AltoLiteDB.characters[charKey(name, realm)]; if char then char.playedTotal, char.playedLevel = tonumber(total), tonumber(level) end; queueRefresh()
     elseif playerEnteredWorld and AltoLiteDB and AltoLiteDB.characters then
         if event == "PLAYER_EQUIPMENT_CHANGED" then
             local name, realm; if UnitFullName then name, realm = UnitFullName("player") elseif UnitName then name = UnitName("player") end; realm = realm or (GetRealmName and GetRealmName()); local char = AltoLiteDB.characters[charKey(name, realm)]
             if char then local slot = tonumber(total); if slot and slot >= 1 and slot <= 19 then local link = safeCall(GetInventoryItemLink, "player", slot); char.equipment = char.equipment or {}; char.equipment[slot] = link and safeCall(C_Item and C_Item.GetDetailedItemLevelInfo, link) or nil end end
+        elseif event == "PLAYER_MONEY" then currentCharacter(false)
+        elseif event == "PLAYER_LOGOUT" then local name, realm; if UnitFullName then name, realm = UnitFullName("player") elseif UnitName then name = UnitName("player") end; realm = realm or (GetRealmName and GetRealmName()); local char = AltoLiteDB.characters[charKey(name, realm)]; if char then char.lastSeen = time and time() or char.lastSeen end
         else currentCharacter(true) end
         if event ~= "PLAYER_LOGOUT" then queueRefresh() end
     end
