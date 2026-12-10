@@ -1,5 +1,5 @@
+addon.version = "0.5.14"
 local addonName, addon = ...
-addon.version = "0.5.13"
 _G.AltoLite = addon
 local eventFrame = CreateFrame("Frame")
 local defaults = { columns = { name = true, level = true, itemLevel = true, rating = true, keystone = true, vault = true, gold = true, seen = true }, currencies = {}, sortKey = "name", sortAscending = true, realmFilter = "All realms", width = 960, height = 480, scale = 1, lastTab = "Overview", minimap = { hide = false, angle = 220 }, display = { showRealm = true }, appearance = { accent = { 0.25, 0.72, 0.95, 1 }, background = { 0.035, 0.045, 0.06, 0.98 }, header = { 0.10, 0.15, 0.21, 1 }, stripe = { 0.14, 0.17, 0.21, 0.18 }, hover = { 0.25, 0.72, 0.95, 0.18 }, text = { 0.9, 0.92, 0.95, 1 }, borderColor = { 0.24, 0.30, 0.37, 1 }, border = 1, fontSize = 12, rowHeight = 24, classNames = true, summary = true, compact = false }, accent = { 0.25, 0.72, 0.95 }, weeklyQuestIDs = {} }
