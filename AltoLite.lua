@@ -1,4 +1,4 @@
-addon.version = "0.5.14"
+addon.version = "0.5.15"
 local addonName, addon = ...
 _G.AltoLite = addon
 local eventFrame = CreateFrame("Frame")
