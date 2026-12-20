@@ -121,3 +121,7 @@ A quick note about what you were doing when it happened helps a lot.
 ## Support
 
 If you enjoy AltoLite, you can support development on [Ko-fi](https://ko-fi.com/korivash).
+
+## License
+
+MIT License. See [LICENSE.txt](LICENSE.txt).
