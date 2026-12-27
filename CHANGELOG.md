@@ -42,7 +42,7 @@
 ### Changed
 - Updated for patch 12.1.7.
 # AltoLite Changelog
-Release notes are also posted in #altolite-updates on Korivash HQ: https://discord.gg/YxFRuEPSxZ
+Release notes are also posted in #wow-updates on Blackvane Studio: https://discord.gg/YxFRuEPSxZ
 This is the Retail version history. The other flavor has its own notes on the CurseForge page.
 ## 0.5.8 - 2026-11-09
 ### New

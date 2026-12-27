@@ -114,7 +114,7 @@ Join the [Discord](https://discord.gg/YxFRuEPSxZ) and let us know.
 Thanks for helping make AltoLite better! First install [BugGrabber](https://www.curseforge.com/wow/addons/bug-grabber) and [BugSack](https://www.curseforge.com/wow/addons/bugsack) from CurseForge (BugGrabber catches the error, BugSack lets you see and send it), then play until the bug happens again.
 
 1. **Send it in game (best):** open BugSack (click its minimap icon or type `/bugsack`), go to the session with the AltoLite error, click **Send bugs**, type `Korivash-Area52` (Korivash on the realm Area 52) and click **Send**. This works while Korivash is online and his character can be reached from your realm.
-2. **Or send it on Discord or GitHub:** in BugSack, click into the error and copy it with Ctrl+A, then Ctrl+C. Post it to Korivash on Discord in [Korivash HQ](https://discord.gg/YxFRuEPSxZ), or open an [issue on GitHub](https://github.com/Korivash/Altolite/issues).
+2. **Or send it on Discord or GitHub:** in BugSack, click into the error and copy it with Ctrl+A, then Ctrl+C. Post it to #bug-reports on [Blackvane Studio](https://discord.gg/YxFRuEPSxZ), or open an [issue on GitHub](https://github.com/Korivash/Altolite/issues).
 
 A quick note about what you were doing when it happened helps a lot.
 
